@@ -22,6 +22,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence
 
@@ -33,8 +34,9 @@ import numpy as np
 import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-FIG_DIR = PROJECT_ROOT / "outputs" / "figures"
-RESULTS_DIR = PROJECT_ROOT / "outputs" / "results"
+OUTPUT_DIR = Path(os.environ.get("BCP_OUTPUT_DIR", str(PROJECT_ROOT / "outputs")))
+FIG_DIR = OUTPUT_DIR / "figures"
+RESULTS_DIR = OUTPUT_DIR / "results"
 
 PROBLEM_COLS = ["instance", "k", "epsilon"]
 # Resuelto = el solver cerró la prueba (óptimo o infactibilidad demostrada).
