@@ -21,8 +21,8 @@ from src.model_cplex import (
 def _gurobi_available() -> bool:
     """Verifica si src/model_gurobi.py y una licencia operativa de Gurobi están disponibles."""
     try:
-        import gurobipy as gp  # noqa: F401
-        from src.model_gurobi import solve_bcp_gurobi  # noqa: F401
+        import gurobipy as gp
+        from src.model_gurobi import solve_bcp_gurobi
         return True
     except Exception:
         return False

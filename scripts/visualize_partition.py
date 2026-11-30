@@ -31,17 +31,17 @@ if str(PROJECT_ROOT) not in sys.path:
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import networkx as nx  # noqa: E402
+import matplotlib.pyplot as plt
+import networkx as nx
 
-from experiments.generate_profiles import (  # noqa: E402
+from experiments.generate_profiles import (
     CATEGORICAL,
     FIG_DIR,
     TEXT_SECONDARY,
     apply_style,
 )
-from src.instance_loader import load_instances  # noqa: E402
-from src.utils import solve_bcp  # noqa: E402
+from src.instance_loader import load_instances
+from src.utils import solve_bcp
 
 PARTITIONS_GRAPHML_DIR = PROJECT_ROOT / "data" / "graphml" / "partitions"
 EXTENDED_PALETTE = CATEGORICAL + ["#9467bd", "#8c564b", "#e377c2", "#17becf"]

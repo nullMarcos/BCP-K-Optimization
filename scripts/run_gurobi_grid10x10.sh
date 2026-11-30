@@ -77,7 +77,7 @@ on_interrupt() {
     echo ""
     echo "[INTERRUMPIDO] $(basename "$0") detenido manualmente tras ${elapsed}." >&2
     notify_discord \
-        "⚠️ Experimento interrumpido: $(basename "$0") (${HOST_TAG})" \
+        "Experimento interrumpido: $(basename "$0") (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nEl proceso fue interrumpido (SIGINT/SIGTERM) tras \`${elapsed}\`." \
         16753920
     exit 130

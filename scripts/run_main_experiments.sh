@@ -85,7 +85,7 @@ on_interrupt() {
     echo ""
     echo "[INTERRUMPIDO] $(basename "$0") detenido manualmente tras ${elapsed}." >&2
     notify_discord \
-        "⚠️ Experimento interrumpido: run_main_experiments.sh (${HOST_TAG})" \
+        "Experimento interrumpido: run_main_experiments.sh (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nEl proceso fue interrumpido (SIGINT/SIGTERM) tras \`${elapsed}\`." \
         16753920
     exit 130
@@ -249,7 +249,7 @@ if [[ "$PARALLEL_MODE" -eq 1 && "${#SOLVER_ARRAY[@]}" -ge 2 ]]; then
     if [[ "$STATUS_GRB" -ne 0 || "$STATUS_CPX" -ne 0 ]]; then
         echo "[AVISO] Alguno de los procesos paralelos retornó código distinto de cero (Gurobi=${STATUS_GRB}, CPLEX=${STATUS_CPX})." >&2
         notify_discord \
-            "⚠️ Aviso en subproceso paralelo (${HOST_TAG})" \
+            "Aviso en subproceso paralelo (${HOST_TAG})" \
             "Gurobi exit code: \`${STATUS_GRB}\`\nCPLEX exit code: \`${STATUS_CPX}\`\nTiempo: \`$(format_elapsed)\`" \
             16753920
     fi

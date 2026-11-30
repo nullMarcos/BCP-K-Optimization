@@ -1,5 +1,5 @@
 """
-Perfiles de desempeño de Dolan & Moré (2002), análisis de actividad Branch-and-Cut
+Perfiles de desempeño de Dolan & Moré, análisis de actividad Branch-and-Cut
 y gráficos comparativos Gurobi vs CPLEX.
 
 Sea P el conjunto de problemas (instancia, k, epsilon) y S el conjunto de solvers.
@@ -41,10 +41,10 @@ RESULTS_DIR = OUTPUT_DIR / "results"
 PROBLEM_COLS = ["instance", "k", "epsilon"]
 # Resuelto = el solver cerró la prueba (óptimo o infactibilidad demostrada).
 SOLVED_STATUSES = ("OPTIMAL", "INFEASIBLE")
-# Piso de tiempo: evita razones artificiales entre corridas de milisegundos (0.001 s vs 0.004 s → r = 4).
+# Piso de tiempo
 MIN_RUNTIME = 0.01
 
-# Colores fijos por entidad (paleta categórica validada para daltonismo): Gurobi azul, CPLEX naranjo.
+# Colores fijos por entidad: Gurobi azul, CPLEX naranjo.
 CATEGORICAL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
 SOLVER_STYLE = {
     "GUROBI": {"color": CATEGORICAL[0], "linestyle": "-", "marker": "o"},
@@ -69,7 +69,7 @@ def ordered_solvers(solvers: Iterable[str]) -> List[str]:
 
 
 def drop_errors(df: pd.DataFrame) -> pd.DataFrame:
-    """Excluye corridas que terminaron en ERROR: un fallo de ejecución no es un timeout."""
+    """Excluye corridas que terminaron en ERROR."""
     is_error = df["status"].isna() | df["status"].astype(str).str.upper().eq("ERROR")
     if is_error.any():
         print(f"[aviso] Se excluyen {int(is_error.sum())} corridas con ERROR:")

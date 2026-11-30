@@ -68,7 +68,7 @@ on_error() {
     echo ""
     echo "[ERROR] $(basename "$0") falló en la línea ${line_no} (código: ${exit_code}, tiempo: ${elapsed})." >&2
     notify_discord \
-        "❌ Fallo en run_generate_profiles.sh (${HOST_TAG})" \
+        "Fallo en run_generate_profiles.sh (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nLínea: \`${line_no}\` | Exit code: \`${exit_code}\`\nTiempo transcurrido: \`${elapsed}\`" \
         15158332
     exit "$exit_code"
@@ -80,7 +80,7 @@ on_interrupt() {
     echo ""
     echo "[INTERRUMPIDO] $(basename "$0") detenido manualmente tras ${elapsed}." >&2
     notify_discord \
-        "⚠️ Generación de perfiles interrumpida (${HOST_TAG})" \
+        "Generación de perfiles interrumpida (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nDetenido manualmente tras \`${elapsed}\`." \
         16753920
     exit 130

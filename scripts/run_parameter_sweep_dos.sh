@@ -80,7 +80,7 @@ on_interrupt() {
     echo ""
     echo "[INTERRUMPIDO] $(basename "$0") (${MODE:-unknown}) detenido manualmente tras ${elapsed}." >&2
     notify_discord \
-        "⚠️ Barrido interrumpido: $(basename "$0") [${MODE:-unknown}] (${HOST_TAG})" \
+        "Barrido interrumpido: $(basename "$0") [${MODE:-unknown}] (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nSubcomando: \`${MODE:-unknown}\` detenido (SIGINT/SIGTERM) tras \`${elapsed}\`." \
         16753920
     exit 130

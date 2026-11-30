@@ -5,7 +5,7 @@ Proyecto desarrollado para el curso de **Optimización** de la Universidad de Co
 ---
 
 ## Integrantes
-- Sebastián García
+- Sebastián Garcias
 - Jesús Guevara
 - Francisco Cifuentes
 - Rodrigo Bascuñán
@@ -37,6 +37,11 @@ bcp_k_optimization/
 │   ├── run_main_experiments.sh     # Script maestro (10 instancias curadas, paralelo o secuencial)
 │   ├── run_parameter_sweep.sh      # Script para barridos (epsilon, scalability, ablation_r6)
 │   ├── run_generate_profiles.sh    # Script para generar gráficos y perfiles desde CSV
+│   ├── run_common_timelimit_experiments.sh # Corridas extendidas (600s) para instancias en TIME_LIMIT
+│   ├── run_gurobi_grid10x10.sh     # Corrida dedicada Gurobi en grid_10x10 (k=4, ε=0.00, 600s)
+│   ├── run_cplex_snap_facebook.sh  # Corrida dedicada CPLEX en snap_facebook (k=4, ε=0.05, 1800s)
+│   ├── run_parameter_sweep_dos.sh  # Barridos consolidados (main + extendidos) en output_dos/
+│   ├── run_generate_profiles_dos.sh# Perfiles consolidados (main + extendidos) en output_dos/
 │   ├── export_graphml.py           # Convierte los .adjlist de data/processed/ a .graphml
 │   ├── visualize_partition.py      # Dibuja particiones (PNG) y exporta .graphml coloreados
 │   └── test_server_connection.sh   # Verificación de conexión SSH y entorno remoto
@@ -83,52 +88,82 @@ pytest tests/test_model.py tests/test_callbacks.py
 
 ---
 
-## Flujo Recomendado de Ejecución de Experimentos
+## Ejecución con Scripts Bash (`scripts/`)
 
-Los scripts en `scripts/` están sintonizados para el procesador **`Intel(R) Xeon(R) Gold 5320T CPU @ 2.30GHz`** (20 núcleos físicos / 40 hilos), evaluando por defecto la selección curada de **10 instancias** representativas de las tres familias topológicas (`fem_can_24`, `karate_club`, `fem_can_61`, `les_miserables`, `grid_10x10`, `ba_n100_m2`, `er_n100_p006`, `power_bcspwr03`, `ba_n150_m2`, `snap_facebook`).
+Los scripts en `scripts/` automatizan la activación del entorno virtual (`.venv`), la gestión de logs en `outputs/logs/`, la ejecución paralela o secuencial (sintonizada para **`Intel(R) Xeon(R) Gold 5320T CPU @ 2.30GHz`** con 20 núcleos físicos / 40 hilos) y las notificaciones opcionales vía `DISCORD_WEBHOOK_URL` en `.env`.
 
-### Estrategia rápida en 4 pasos (reutilizando el CSV maestro)
+Si es la primera vez que los ejecutas, asegúrate de darles permisos de ejecución:
 
-#### 1. Ejecutar el experimento maestro en paralelo (~40 – 45 min)
-Corre Gurobi (8 hilos físicos) y CPLEX (8 hilos físicos) en simultáneo para todas las combinaciones de $k \in \{2, 3, 4\}$ y $\varepsilon \in \{0.00, 0.05, 0.10, 0.15\}$ con límite de 90 s por corrida, y guarda el resultado consolidado en `outputs/results/main_experiments_latest.csv`:
+```bash
+chmod +x scripts/*.sh
+```
+
+Por defecto evalúan la selección curada de **10 instancias** representativas de las tres familias topológicas (`fem_can_24`, `karate_club`, `fem_can_61`, `les_miserables`, `grid_10x10`, `ba_n100_m2`, `er_n100_p006`, `power_bcspwr03`, `ba_n150_m2`, `snap_facebook`).
+
+### Flujo principal en 4 pasos (reutilizando el CSV maestro)
+
+#### 1. Ejecutar el experimento maestro (~40 – 45 min)
+Corre Gurobi (8 hilos físicos) y CPLEX (8 hilos físicos) en paralelo para todas las combinaciones de $k \in \{2, 3, 4\}$ y $\varepsilon \in \{0.00, 0.05, 0.10, 0.15\}$ con límite de 90 s por corrida, y guarda el resultado consolidado en `outputs/results/main_experiments_latest.csv`:
 
 ```bash
 ./scripts/run_main_experiments.sh --parallel
 ```
-*(Si prefieres ejecutar un solver a la vez con 16 hilos físicos dedicados, omite `--parallel`: `./scripts/run_main_experiments.sh`).*
+
+Opciones útiles de `run_main_experiments.sh`:
+- `./scripts/run_main_experiments.sh` — modo secuencial (un solver a la vez con 16 hilos dedicados).
+- `--all-instances` — evalúa las 18 instancias de `data/processed/` en lugar de las 10 curadas.
+- `--gurobi-only` / `--cplex-only` — ejecuta un único solver.
+- `--time-limit SEG` — sobrescribe el límite de tiempo por corrida (por defecto `90`).
 
 #### 2. Generar análisis de sensibilidad ($\varepsilon$) y escalabilidad desde el CSV maestro (~5 s)
 Reutiliza `outputs/results/main_experiments_latest.csv` mediante `--from-csv` sin volver a resolver las instancias:
 
 ```bash
-# Curva y tabla de compromiso de balance (outputs/figures/epsilon_tradeoff.png)
+# Curva y tabla de compromiso de balance (outputs/figures/compromiso_epsilon.png)
 ./scripts/run_parameter_sweep.sh epsilon --from-csv
 
-# Escalabilidad, puntos de quiebre (global y por familia) y MIPGap vs tiempo
+# Escalabilidad, puntos de quiebre (global y por familia) y gap vs tiempo
 ./scripts/run_parameter_sweep.sh scalability --from-csv
 ```
 
-#### 3. Ejecutar de forma individual el estudio de ablación de Ruptura de Simetrías R6 (~12 – 15 min)
-Compara el desempeño **Con R6 vs. Sin R6** ($k \in \{2, 3, 4\}$) sobre las instancias pequeñas y medianas:
+*(Si deseas ejecutar los barridos desde cero en lugar de usar un CSV previo, omite `--from-csv`; también puedes pasar `--parallel`, `--all-instances`, `--gurobi-only`, `--cplex-only` o `--time-limit SEG`, o usar `all` para correr `epsilon`, `scalability` y `ablation_r6` en secuencia).*
+
+#### 3. Ejecutar el estudio de ablación de Ruptura de Simetrías R6 (~12 – 15 min)
+Compara el desempeño **Con R6 vs. Sin R6** ($k \in \{2, 3, 4\}$, $\varepsilon = 0.05$, límite 60 s por defecto) sobre las instancias pequeñas y medianas:
 
 ```bash
 ./scripts/run_parameter_sweep.sh ablation_r6 --gurobi-only
 ```
 
 #### 4. Generar Perfiles de Dolan & Moré, actividad de Branch-and-Cut y particiones (~10 s)
-Genera `dolan_more_runtime.png`, `boxplot_runtime.png`, `gap_diagram.png`, `branch_and_cut_activity.png` y las figuras comparativas de grafos particionados:
+Genera `perfil_dolan_more_tiempo.png`, `boxplot_tiempo.png`, `diagrama_gap.png`, `actividad_branch_and_cut.png` y las figuras comparativas de grafos particionados en `outputs/figures/`:
 
 ```bash
 ./scripts/run_generate_profiles.sh --with-partitions --time-limit 90
 ```
 
+*(También puedes pasar rutas de CSV específicos como argumentos posicionales antes de las opciones).*
+
+### Scripts adicionales (corridas extendidas y consolidación en `output_dos/`)
+- `./scripts/run_common_timelimit_experiments.sh` — re-ejecuta con 600 s las instancias que alcanzaron `TIME_LIMIT` en común (`er_n100_p006`, $k \in \{3, 4\}$).
+- `./scripts/run_gurobi_grid10x10.sh` — corrida dedicada de Gurobi en `grid_10x10` ($k=4$, $\varepsilon=0.00$, 600 s).
+- `./scripts/run_cplex_snap_facebook.sh` — corrida dedicada de CPLEX en `snap_facebook` ($k=4$, $\varepsilon=0.05$, 1800 s).
+- `./scripts/run_parameter_sweep_dos.sh {epsilon|scalability|all}` y `./scripts/run_generate_profiles_dos.sh` — combinan `main_experiments_latest.csv` con los CSV extendidos y guardan todas las tablas y gráficos en `output_dos/`.
+
 ---
 
-## Ejecución Manual con Scripts de Python y Visualización
+## Ejecución Directa Sólo con Archivos Python
 
-### 1. Corridas personalizadas con `run_experiments.py`
+Si prefieres prescindir de los scripts `.sh` (por ejemplo, en Windows, en otro entorno local o para corridas puntuales), asegúrate primero de tener activo el entorno virtual y ubicarte en la raíz del repositorio:
+
 ```bash
-# Prueba rápida con Gurobi en karate_club fijando 4 hilos
+source .venv/bin/activate
+```
+
+### 1. Ejecutar experimentos (`experiments/run_experiments.py`)
+
+**Prueba rápida personalizada:**
+```bash
 python experiments/run_experiments.py \
     --solvers gurobi \
     --instances karate_club \
@@ -138,14 +173,78 @@ python experiments/run_experiments.py \
     --time-limit 30
 ```
 
-### 2. Exportación a GraphML y visualización de particiones
+**Corrida maestra equivalente (10 instancias curadas, Gurobi + CPLEX):**
+```bash
+python experiments/run_experiments.py \
+    --solvers gurobi cplex \
+    --instances fem_can_24 karate_club fem_can_61 les_miserables grid_10x10 ba_n100_m2 er_n100_p006 power_bcspwr03 ba_n150_m2 snap_facebook \
+    --k-values 2 3 4 \
+    --epsilons 0.00 0.05 0.10 0.15 \
+    --time-limit 90 \
+    --threads 8 \
+    --output-csv outputs/results/main_experiments_latest.csv
+```
+
+Otras banderas disponibles en `experiments/run_experiments.py`:
+- Omitir `--instances` ejecuta todas las instancias de `data/processed/`.
+- `--no-symmetry-breaking` desactiva las restricciones de ruptura de simetrías (**R6**).
+- `--no-lazy-connectivity` desactiva los cortes perezosos de conectividad (**R4**).
+
+### 2. Barridos paramétricos y ablación R6 (`experiments/parameter_sweep.py`)
+
+**Opción A — Analizar un CSV ya generado (`--from-csv`, sin volver a resolver):**
+```bash
+python experiments/parameter_sweep.py epsilon --from-csv outputs/results/main_experiments_latest.csv
+python experiments/parameter_sweep.py scalability --from-csv outputs/results/main_experiments_latest.csv --time-limit 90
+```
+
+**Opción B — Ejecutar los solvers directamente desde `parameter_sweep.py`:**
+```bash
+# Barrido de sensibilidad a epsilon
+python experiments/parameter_sweep.py epsilon \
+    --solvers gurobi cplex \
+    --k-values 2 3 \
+    --epsilons 0.00 0.05 0.10 0.15 \
+    --time-limit 90 \
+    --threads 8
+
+# Barrido de escalabilidad
+python experiments/parameter_sweep.py scalability \
+    --solvers gurobi cplex \
+    --k-values 2 3 4 \
+    --epsilons 0.05 \
+    --time-limit 90 \
+    --threads 8
+
+# Estudio de ablación Con R6 vs Sin R6
+python experiments/parameter_sweep.py ablation_r6 \
+    --solvers gurobi \
+    --k-values 2 3 4 \
+    --epsilons 0.05 \
+    --time-limit 60 \
+    --threads 8
+```
+
+### 3. Perfiles de Dolan & Moré y actividad Branch-and-Cut (`experiments/generate_profiles.py`)
+Recibe uno o más archivos CSV generados por `run_experiments.py` o `parameter_sweep.py`:
+
+```bash
+python experiments/generate_profiles.py outputs/results/main_experiments_latest.csv --time-limit 90
+```
+
+Las tablas se guardan en `outputs/results/` (`performance_ratios.csv`, `branch_and_cut_summary.csv`) y los gráficos en `outputs/figures/` (`perfil_dolan_more_tiempo.png`, `boxplot_tiempo.png`, `diagrama_gap.png`, `actividad_branch_and_cut.png`).
+
+### 4. Exportación a GraphML y visualización de particiones (`scripts/*.py`)
 Para convertir los 18 grafos de `data/processed/` a `.graphml` (compatibles con **Gephi**, **Cytoscape** y **yEd**):
 ```bash
 python scripts/export_graphml.py
 ```
 
-Para resolver una instancia, dibujar su partición en `.png` y exportar el `.graphml` con atributos de bloque (`partition`, `block_size`) y aristas cortadas (`is_cut_edge`):
+Para resolver una instancia, dibujar su partición en `.png` (`outputs/figures/`) y exportar el `.graphml` (`data/graphml/partitions/`) con atributos de bloque (`partition`, `block_size`) y aristas cortadas (`is_cut_edge`):
 ```bash
+# Partición simple
+python scripts/visualize_partition.py --instance grid_10x10 --k 2 --epsilon 0.05 --solver gurobi
+
 # Comparar visualmente Sin R4 (desconectado) vs Con R4 (conexo)
 python scripts/visualize_partition.py --instance karate_club --k 2 --epsilon 0.05 --compare-r4
 

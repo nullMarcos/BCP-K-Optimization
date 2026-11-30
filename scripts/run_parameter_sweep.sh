@@ -89,7 +89,7 @@ on_interrupt() {
     echo ""
     echo "[INTERRUMPIDO] $(basename "$0") (${MODE:-unknown}) detenido manualmente tras ${elapsed}." >&2
     notify_discord \
-        "⚠️ Barrido interrumpido: run_parameter_sweep.sh [${MODE:-unknown}] (${HOST_TAG})" \
+        "Barrido interrumpido: run_parameter_sweep.sh [${MODE:-unknown}] (${HOST_TAG})" \
         "Host: \`${HOST_TAG}\`\nSubcomando: \`${MODE:-unknown}\` detenido (SIGINT/SIGTERM) tras \`${elapsed}\`." \
         16753920
     exit 130
@@ -307,7 +307,7 @@ PYEOF
 
         if [[ "$st_grb" -ne 0 || "$st_cpx" -ne 0 ]]; then
             notify_discord \
-                "⚠️ Aviso en subproceso paralelo de ${sweep_name} (${HOST_TAG})" \
+                "Aviso en subproceso paralelo de ${sweep_name} (${HOST_TAG})" \
                 "Gurobi exit: \`${st_grb}\` | CPLEX exit: \`${st_cpx}\`" \
                 16753920
         fi
