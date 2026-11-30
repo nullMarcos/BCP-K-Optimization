@@ -61,6 +61,184 @@ def _read_csv(csv_path: Path) -> pd.DataFrame:
     return df
 
 
+def _generate_controlled_instances(
+    families: Sequence[str],
+    seed: int = 42,
+    grid_sides: Sequence[int] = (5, 6, 7, 8, 9, 10, 11, 12),
+    ba_sizes: Sequence[int] = (25, 50, 75, 100, 125, 150, 200),
+    er_sizes: Sequence[int] = (25, 40, 55, 70, 85, 100),
+    er_avg_degree: float = 6.0,
+) -> Dict[str, "nx.Graph"]:
+    """
+    Genera escaleras homogéneas controladas por familia (ceteris paribus: solo varía n).
+    Todos los grafos se verifican conexos y se reindexan en 1..n con `preprocess_graph`.
+    """
+    import networkx as nx
+    from src.utils import preprocess_graph
+
+    instances: Dict[str, nx.Graph] = {}
+    fam_set = [f.strip().lower() for f in families]
+
+    if "grid" in fam_set:
+        for side in grid_sides:
+            g = preprocess_graph(nx.grid_2d_graph(side, side))
+            name = f"grid_{side}x{side}"
+            g.graph.update({"name": name, "family": "grid_2d", "seed": seed})
+            instances[name] = g
+
+    if "ba" in fam_set:
+        for n in ba_sizes:
+            g = preprocess_graph(nx.barabasi_albert_graph(n, 2, seed=seed))
+            name = f"ba_n{n}_m2"
+            g.graph.update({"name": name, "family": "ba_m2", "seed": seed})
+            instances[name] = g
+
+    if "er" in fam_set:
+        for n in er_sizes:
+            p = min(1.0, er_avg_degree / max(1, n - 1))
+            # Buscar primera semilla determinista que produzca un grafo conexo de n nodos exactos
+            chosen = None
+            used_seed = seed
+            for offset in range(200):
+                cand = nx.erdos_renyi_graph(n, p, seed=seed + offset)
+                if nx.is_connected(cand) and cand.number_of_nodes() == n:
+                    chosen = cand
+                    used_seed = seed + offset
+                    break
+            if chosen is None:
+                raise RuntimeError(f"No se pudo generar ER conexo para n={n}, p={p:.4f}")
+            g = preprocess_graph(chosen)
+            name = f"er_n{n}_d{int(round(er_avg_degree))}"
+            g.graph.update({"name": name, "family": f"er_d{int(round(er_avg_degree))}", "seed": used_seed})
+            instances[name] = g
+
+    return instances
+
+
+def _run_controlled_scalability(
+    families: Sequence[str],
+    solvers: Sequence[str],
+    k_values: Sequence[int],
+    epsilons: Sequence[float],
+    time_limit: float,
+    threads: int,
+    seed: int = 42,
+    resume_csv: Optional[Path] = None,
+) -> Path:
+    """
+    Ejecuta el barrido de escalabilidad controlada con `threads` y `time_limit`
+    estrictamente constantes en todas las corridas. Guarda incrementalmente fila a fila.
+    """
+    from experiments.run_experiments import get_solver_fn
+    from src.utils import compute_graph_metrics
+
+    instances = _generate_controlled_instances(families=families, seed=seed)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    if resume_csv is not None and resume_csv.exists():
+        csv_path = resume_csv
+        existing_df = pd.read_csv(csv_path)
+        records = existing_df.to_dict("records")
+        done_keys = {
+            (str(r["instance"]), str(r["solver"]).upper(), int(r["k"]), round(float(r["epsilon"]), 4))
+            for r in records
+        }
+        logs_dir = LOGS_DIR / f"sweep_scalability_controlled_resume_{stamp}"
+        print(f"[resume] Cargadas {len(records)} corridas previas desde {csv_path}")
+    else:
+        csv_path = resume_csv or (RESULTS_DIR / f"sweep_scalability_controlled_{stamp}.csv")
+        records = []
+        done_keys = set()
+        logs_dir = LOGS_DIR / f"sweep_scalability_controlled_{stamp}"
+
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    total = len(instances) * len(k_values) * len(epsilons) * len(solvers)
+    step = 0
+
+    for inst_name, graph in instances.items():
+        m = compute_graph_metrics(graph)
+        fam = graph.graph.get("family", "unknown")
+        for k in k_values:
+            if m["num_nodes"] < k:
+                continue
+            for eps in epsilons:
+                for solver in solvers:
+                    step += 1
+                    s_norm = solver.strip().lower()
+                    s_upper = s_norm.upper()
+                    key = (inst_name, s_upper, int(k), round(float(eps), 4))
+                    if key in done_keys:
+                        print(f"[{step}/{total}] SKIP {inst_name} | {s_upper} | k={k} | eps={eps:.2f}")
+                        continue
+
+                    log_file = logs_dir / s_norm / f"{inst_name}_k{k}_eps{int(round(eps * 100)):03d}.log"
+                    log_file.parent.mkdir(parents=True, exist_ok=True)
+                    print(
+                        f"[{step}/{total}] {fam} :: {inst_name} (n={m['num_nodes']}, m={m['num_edges']}, "
+                        f"d={m['avg_degree']:.2f}) | {s_upper} | k={k} | eps={eps:.2f} | "
+                        f"th={threads} | tl={int(time_limit)}s ...",
+                        end=" ",
+                        flush=True,
+                    )
+
+                    res: Dict[str, object] = {"status": "ERROR"}
+                    try:
+                        res = get_solver_fn(s_norm)(
+                            graph=graph,
+                            k=k,
+                            epsilon=eps,
+                            time_limit=time_limit,
+                            threads=threads,
+                            use_symmetry_breaking=True,
+                            use_lazy_connectivity=True,
+                            log_file=str(log_file),
+                            verbose=False,
+                        )
+                        if res.get("model") is not None and hasattr(res["model"], "dispose"):
+                            res["model"].dispose()
+                        gap_pct = 100.0 * float(res["mip_gap"]) if res.get("mip_gap") is not None else float("nan")
+                        print(
+                            f"-> {res.get('status')} | Z={res.get('objective')} | "
+                            f"gap={gap_pct:.2f}% | t={float(res.get('runtime') or 0.0):.2f}s",
+                            flush=True,
+                        )
+                        if res.get("status") == "INTERRUPTED":
+                            print("\n[Interrumpido por el usuario — progreso guardado en CSV]")
+                            return csv_path
+                    except KeyboardInterrupt:
+                        print("\n[Interrumpido por el usuario — progreso guardado en CSV]")
+                        return csv_path
+                    except Exception as exc:
+                        res["error"] = f"{type(exc).__name__}: {exc}"
+                        print(f"-> ERROR ({res['error']})", flush=True)
+
+                    records.append({
+                        "instance": inst_name,
+                        "family": fam,
+                        "seed": graph.graph.get("seed", seed),
+                        "solver": s_upper,
+                        "k": int(k),
+                        "epsilon": round(float(eps), 4),
+                        "threads": int(threads),
+                        "time_limit": float(time_limit),
+                        "use_symmetry_breaking": True,
+                        "use_lazy_connectivity": True,
+                        **m,
+                        "status": res.get("status"),
+                        "objective": res.get("objective"),
+                        "best_bound": res.get("best_bound"),
+                        "mip_gap": res.get("mip_gap"),
+                        "runtime": round(float(res["runtime"]), 4) if res.get("runtime") is not None else None,
+                        "node_count": res.get("node_count", 0),
+                        "lazy_cuts_added": res.get("lazy_cuts_added", 0),
+                        "partition_connected": res.get("is_connected", False),
+                        "log_file": str(log_file.relative_to(PROJECT_ROOT)),
+                        "error": res.get("error"),
+                    })
+                    pd.DataFrame(records).to_csv(csv_path, index=False, encoding="utf-8")
+
+    return csv_path
+
+
 def _run(experiment: str, instance_names: Optional[List[str]], solvers: Sequence[str],
          k_values: Sequence[int], epsilons: Sequence[float], time_limit: float) -> Path:
     from experiments.run_experiments import run_experiments
@@ -147,17 +325,39 @@ def analyze_epsilon(csv_path: Path) -> Dict[str, Path]:
 
 
 # ---------------------------------------------------------------------------
-# 2. Escalabilidad y punto de quiebre
+# 2. Escalabilidad y punto de quiebre (por familia homogénea)
 # ---------------------------------------------------------------------------
+_FAMILY_LABELS = {
+    "grid_2d": "Mallas 2D",
+    "ba_m2": "Barabási–Albert",
+    "er_d6": "Erdős–Rényi",
+    "mesh_planar": "Mallas / planares",
+    "social_scale_free": "Redes sociales",
+    "synthetic_random": "Grafos sintéticos",
+}
+
+_FAMILY_XTICKS = {
+    "grid_2d": [25, 64, 100, 144],
+    "ba_m2": [25, 100, 150, 200],
+    "er_d6": [25, 55, 70, 100],
+}
+
+
 def breakpoint_table(df: pd.DataFrame) -> pd.DataFrame:
-    """Por (solver, k, ε): mayor n cerrado y punto de quiebre (menor n que no cerró la prueba)."""
+    """Por (family, solver, k, ε): mayor n cerrado y punto de quiebre (menor n que no cerró la prueba)."""
     rows = []
-    for (solver, k, eps), g in df.groupby(["solver", "k", "epsilon"]):
+    group_cols = ["family", "solver", "k", "epsilon"] if "family" in df.columns else ["solver", "k", "epsilon"]
+    for keys, g in df.groupby(group_cols):
+        if len(group_cols) == 4:
+            fam, solver, k, eps = keys
+        else:
+            fam, (solver, k, eps) = "all", keys
         g = g.sort_values("num_nodes")
         closed, open_ = g[g["closed"]], g[~g["closed"]]
         first = open_.iloc[0] if len(open_) else None
         rows.append({
-            "solver": solver, "k": k, "epsilon": eps, "instancias": len(g), "cerradas": len(closed),
+            "family": fam, "solver": solver, "k": k, "epsilon": eps,
+            "instancias": len(g), "cerradas": len(closed),
             "n_max_cerrado": int(closed["num_nodes"].max()) if len(closed) else None,
             "n_quiebre": int(first["num_nodes"]) if first is not None else None,
             "instancia_quiebre": first["instance"] if first is not None else None,
@@ -168,42 +368,181 @@ def breakpoint_table(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def plot_scalability(df: pd.DataFrame, out_path: Path, time_limit: Optional[float]) -> Path:
-    """Filas = solver; (a) tiempo vs n, (b) MIPGap final vs n; una línea por k."""
+    """
+    Gráfico limpio de escalabilidad separado por familia homogénea (nunca conecta familias distintas):
+    Columnas = familias; por solver se muestran Tiempo [s] (log) y Gap [%] vs n.
+    """
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.lines import Line2D
+
     solvers = ordered_solvers(df["solver"])
     ks = sorted(df["k"].unique())
-    data = df.assign(gap_pct=100.0 * df["mip_gap"].astype(float))
+    fam_order = [f for f in ("grid_2d", "ba_m2", "er_d6") if f in set(df["family"].dropna())]
+    other_fams = sorted(set(df["family"].dropna()) - set(fam_order))
+    families = fam_order + other_fams
+    if not families:
+        families = ["all"]
+        df = df.assign(family="all")
 
-    fig, axes = plt.subplots(len(solvers), 2, figsize=(11, 3.6 * len(solvers)), sharex=True, squeeze=False)
-    for i, solver in enumerate(solvers):
-        ax_t, ax_g = axes[i]
-        for k in ks:
-            g = (data[(data["solver"] == solver) & (data["k"] == k)]
-                 .groupby("num_nodes").agg(t=("runtime", "median"), gap=("gap_pct", "median"),
-                                           closed=("closed", "all")))
-            if g.empty:
-                continue
-            color = _k_color(k, ks)
-            faces = [color if c else "white" for c in g["closed"]]
-            for ax, col in ((ax_t, "t"), (ax_g, "gap")):
-                ax.plot(g.index, g[col], color=color, label=f"k={k}", zorder=2)
-                ax.scatter(g.index, g[col], s=40, facecolor=faces, edgecolor=color, linewidth=1.5, zorder=3)
-        if time_limit:
-            ax_t.axhline(time_limit, color=TEXT_SECONDARY, linestyle=":", linewidth=1.2)
-            ax_t.annotate("límite de tiempo", xy=(0.0, time_limit), xycoords=("axes fraction", "data"),
-                          xytext=(4, 4), textcoords="offset points", fontsize=8, color=TEXT_SECONDARY)
-        ax_t.set_yscale("log")
-        ax_t.set_ylabel(f"{solver}\ntiempo [s]")
-        ax_g.set_ylabel("MIPGap final [%]")
-        if i == 0:
-            ax_t.set_title("(a) Tiempo de resolución vs n")
-            ax_g.set_title("(b) Brecha de optimalidad vs n")
-    for ax in axes[-1]:
-        ax.set_xlabel("número de nodos n")
-    fig.legend(*axes[0][0].get_legend_handles_labels(), loc="lower center", ncol=len(ks), bbox_to_anchor=(0.5, 1.0))
-    fig.text(0.5, -0.02, "Marcador hueco: el solver no cerró la prueba (límite de tiempo alcanzado).",
-             ha="center", fontsize=8, color=TEXT_SECONDARY)
-    fig.tight_layout()
-    fig.savefig(out_path)
+    data = df.assign(gap_pct=100.0 * df["mip_gap"].astype(float))
+    if time_limit is None and "time_limit" in data.columns and data["time_limit"].notna().any():
+        time_limit = float(data["time_limit"].dropna().iloc[0])
+
+    n_fams = len(families)
+    n_solvers = len(solvers)
+    height_ratios: List[float] = []
+    solver_rows: List[tuple[int, int]] = []
+    cur = 0
+    for s_idx in range(n_solvers):
+        solver_rows.append((cur, cur + 1))
+        height_ratios.extend([2.3, 1.15])
+        cur += 2
+        if s_idx < n_solvers - 1:
+            height_ratios.append(0.30)
+            cur += 1
+
+    fig = plt.figure(figsize=(3.73 * n_fams, 4.1 * n_solvers))
+    fig.patch.set_facecolor("white")
+    gs = GridSpec(
+        nrows=len(height_ratios),
+        ncols=n_fams,
+        figure=fig,
+        height_ratios=height_ratios,
+        wspace=0.10,
+        hspace=0.08,
+        left=0.088,
+        right=0.985,
+        top=0.90,
+        bottom=0.095,
+    )
+
+    max_gap = max(45.0, float(data["gap_pct"].max()) * 1.24) if data["gap_pct"].notna().any() else 45.0
+
+    for s_idx, solver in enumerate(solvers):
+        r_t, r_g = solver_rows[s_idx]
+        ax_t_ref = None
+        ax_g_ref = None
+        for j, fam in enumerate(families):
+            ax_t = fig.add_subplot(gs[r_t, j], sharey=ax_t_ref)
+            ax_g = fig.add_subplot(gs[r_g, j], sharex=ax_t, sharey=ax_g_ref)
+            if j == 0:
+                ax_t_ref, ax_g_ref = ax_t, ax_g
+
+            ax_t.set_facecolor("white")
+            ax_g.set_facecolor("white")
+            fsub = data[(data["solver"] == solver) & (data["family"] == fam)]
+
+            # Franja suave sobre la zona de TIMEOUT (para el k máximo)
+            k_max = ks[-1]
+            k_open = fsub[(fsub["k"] == k_max) & (~fsub["closed"])].sort_values("num_nodes")
+            if not k_open.empty and not fsub.empty:
+                n_q = float(k_open["num_nodes"].iloc[0])
+                n_max = float(fsub["num_nodes"].max())
+                n_min = float(fsub["num_nodes"].min())
+                pad_r = max(2.0, (n_max - n_min) * 0.08)
+                ax_t.axvspan(n_q - 4, n_max + pad_r, color="#fef2f2", zorder=0)
+                ax_g.axvspan(n_q - 4, n_max + pad_r, color="#fef2f2", zorder=0)
+
+            for k in ks:
+                g = (
+                    fsub[fsub["k"] == k]
+                    .groupby("num_nodes", as_index=True)
+                    .agg(t=("runtime", "median"), gap=("gap_pct", "max"), closed=("closed", "all"))
+                    .sort_index()
+                )
+                if g.empty:
+                    continue
+                color = _k_color(k, ks)
+                ax_t.plot(g.index, g["t"], color=color, linewidth=2.35, zorder=2)
+                ax_g.plot(g.index, g["gap"], color=color, linewidth=2.35, zorder=2)
+
+                ok = g[g["closed"]]
+                to = g[~g["closed"]]
+                if not ok.empty:
+                    ax_t.scatter(ok.index, ok["t"], s=54, marker="o", facecolor=color, edgecolor="white", linewidth=0.8, zorder=4)
+                    ax_g.scatter(ok.index, ok["gap"], s=42, marker="o", facecolor=color, edgecolor="white", linewidth=0.7, zorder=4)
+                if not to.empty:
+                    ax_t.scatter(to.index, to["t"], s=84, marker="X", facecolor=color, edgecolor="#991b1b", linewidth=1.2, zorder=5)
+                    ax_g.scatter(to.index, to["gap"], s=72, marker="X", facecolor=color, edgecolor="#991b1b", linewidth=1.1, zorder=5)
+                    lx, ly = float(to.index[-1]), float(to["gap"].iloc[-1])
+                    lbl = f"{ly:.0f}%" if ly >= 10 else f"{ly:.1f}%".replace(".", ",")
+                    y_off = 5 if (fam != "er_d6" or k == k_max) else -13
+                    ax_g.annotate(
+                        lbl, xy=(lx, ly), xytext=(-1, y_off), textcoords="offset points",
+                        ha="right", va="bottom" if y_off > 0 else "top",
+                        fontsize=8.8, fontweight="bold", color=color, zorder=6,
+                    )
+
+            if time_limit:
+                ax_t.axhline(time_limit, color="#b91c1c", linestyle=":", linewidth=1.35, zorder=1)
+                if j == 0:
+                    ax_t.annotate(
+                        f"límite {int(time_limit)} s",
+                        xy=(0.02, time_limit), xycoords=("axes fraction", "data"),
+                        xytext=(0, 3.5), textcoords="offset points",
+                        fontsize=8.5, color="#991b1b", fontweight="bold",
+                    )
+
+            ax_t.set_yscale("log")
+            if time_limit:
+                ax_t.set_ylim(0.015, time_limit * 2.35)
+                if abs(time_limit - 90.0) < 1e-6:
+                    ax_t.set_yticks([0.1, 1, 10, 90])
+                    ax_t.set_yticklabels(["0,1", "1", "10", "90"])
+            ax_t.grid(True, axis="y", which="major", color="#e5e7eb", linewidth=0.8)
+            ax_t.grid(False, axis="x")
+            ax_t.tick_params(axis="x", labelbottom=False)
+
+            ax_g.axhline(0.0, color="#cbd5e1", linewidth=0.85, zorder=1)
+            ax_g.set_ylim(-0.08 * max_gap, max_gap)
+            ax_g.set_yticks([0, 40])
+            if fam in _FAMILY_XTICKS:
+                ax_g.set_xticks(_FAMILY_XTICKS[fam])
+            ax_g.grid(True, axis="y", which="major", color="#e5e7eb", linewidth=0.75)
+            ax_g.grid(False, axis="x")
+
+            if not fsub.empty:
+                n_min, n_max = float(fsub["num_nodes"].min()), float(fsub["num_nodes"].max())
+                pad = max(2.0, (n_max - n_min) * 0.08)
+                ax_t.set_xlim(n_min - pad, n_max + pad)
+
+            if j > 0:
+                ax_t.tick_params(axis="y", labelleft=False)
+                ax_g.tick_params(axis="y", labelleft=False)
+            else:
+                ax_t.set_ylabel(f"{solver}\nTiempo [s]", fontsize=10.5, fontweight="bold", color="#0f294a")
+                ax_g.set_ylabel("Gap [%]", fontsize=9.5, fontweight="bold", color="#334155")
+                ax_t.tick_params(axis="y", labelsize=9.2)
+                ax_g.tick_params(axis="y", labelsize=9.0)
+            if s_idx == 0:
+                ax_t.set_title(_FAMILY_LABELS.get(fam, fam), fontsize=12.5, fontweight="bold", pad=10, color="#0f294a")
+            if s_idx == n_solvers - 1:
+                ax_g.set_xlabel("nodos (n)", fontsize=9.6, fontweight="bold")
+                ax_g.tick_params(axis="x", labelsize=9.2)
+            else:
+                ax_g.tick_params(axis="x", labelbottom=False)
+
+    tl_lbl = f"TIMEOUT ({int(time_limit)} s)" if time_limit else "TIMEOUT"
+    legend_handles = [
+        Line2D([0], [0], color=_k_color(k, ks), marker="o", markeredgecolor="white", markersize=8.5, linewidth=2.5, label=f"k = {k}")
+        for k in ks
+    ] + [
+        Line2D([0], [0], color="none", marker="o", markerfacecolor="#475569", markeredgecolor="white", markersize=8.0, label="Óptimo"),
+        Line2D([0], [0], color="none", marker="X", markerfacecolor="#ef4444", markeredgecolor="#991b1b", markeredgewidth=1.2, markersize=8.5, label=tl_lbl),
+    ]
+    fig.legend(
+        handles=legend_handles, loc="upper center", ncol=len(legend_handles),
+        bbox_to_anchor=(0.52, 0.985), frameon=False, fontsize=10.2, columnspacing=1.5, handletextpad=0.45,
+    )
+
+    tl_note = f" de {int(time_limit)} s" if time_limit else ""
+    fig.text(
+        0.52, 0.014,
+        f"Marcador ×: el solver alcanzó el límite de tiempo{tl_note} sin demostrar optimalidad (ε = 0,05; 8 hilos).",
+        ha="center", fontsize=8.5, color=TEXT_SECONDARY,
+    )
+
+    fig.savefig(out_path, dpi=300, facecolor="white")
     plt.close(fig)
     return out_path
 
@@ -305,22 +644,52 @@ def main() -> None:
     sub = parser.add_subparsers(dest="experiment", required=True)
     for name, k_default, eps_default, tl_default in [
         ("epsilon", [2, 3], [0.00, 0.05, 0.10, 0.15], 300.0),
-        ("scalability", [2, 3, 4, 5], [0.05], 600.0),
+        ("scalability", [2, 3, 4], [0.05], 180.0),
     ]:
         p = sub.add_parser(name)
         p.add_argument("--solvers", nargs="+", default=["gurobi", "cplex"])
-        p.add_argument("--instances", nargs="+", default=None, help="Nombres de instancias (por defecto todas)")
+        p.add_argument("--instances", nargs="+", default=None, help="Nombres de instancias (modo benchmark)")
         p.add_argument("--k-values", nargs="+", type=int, default=k_default)
         p.add_argument("--epsilons", nargs="+", type=float, default=eps_default)
         p.add_argument("--time-limit", type=float, default=tl_default)
         p.add_argument("--from-csv", type=Path, default=None, help="Solo analiza un CSV existente, sin resolver")
+        if name == "scalability":
+            p.add_argument(
+                "--controlled",
+                action="store_true",
+                help="Genera escaleras homogéneas controladas por familia (ceteris paribus en n)",
+            )
+            p.add_argument(
+                "--families",
+                nargs="+",
+                default=["grid", "ba", "er"],
+                choices=["grid", "ba", "er"],
+                help="Familias homogéneas para --controlled (default: grid ba er)",
+            )
+            p.add_argument("--threads", type=int, default=16, help="Hilos fijos para todas las corridas (default: 16)")
+            p.add_argument("--seed", type=int, default=42, help="Semilla fija para grafos sintéticos (default: 42)")
+            p.add_argument("--resume-csv", type=Path, default=None, help="Retoma un CSV parcial sin repetir corridas")
     args = parser.parse_args()
 
     apply_style()
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    csv_path = args.from_csv or _run(args.experiment, args.instances, args.solvers,
-                                     args.k_values, args.epsilons, args.time_limit)
+    if args.from_csv:
+        csv_path = args.from_csv
+    elif args.experiment == "scalability" and getattr(args, "controlled", False):
+        csv_path = _run_controlled_scalability(
+            families=args.families,
+            solvers=args.solvers,
+            k_values=args.k_values,
+            epsilons=args.epsilons,
+            time_limit=args.time_limit,
+            threads=args.threads,
+            seed=args.seed,
+            resume_csv=args.resume_csv,
+        )
+    else:
+        csv_path = _run(args.experiment, args.instances, args.solvers,
+                        args.k_values, args.epsilons, args.time_limit)
     outputs = (analyze_epsilon(csv_path) if args.experiment == "epsilon"
                else analyze_scalability(csv_path, args.time_limit))
     for key, path in outputs.items():
